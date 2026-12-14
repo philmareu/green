@@ -20,6 +20,13 @@ class SyncPlaidItemJob implements ShouldBeUnique, ShouldQueue
 
     public int $tries = 1;
 
+    /**
+     * Seconds a queued sync keeps its bank from being queued again. A sync
+     * that never runs (no worker, or a lost job) blocks only until the next
+     * hourly run, rather than the cache store's default of a day or forever.
+     */
+    public int $uniqueFor = 3600;
+
     public function __construct(public PlaidItem $item) {}
 
     public function uniqueId(): string

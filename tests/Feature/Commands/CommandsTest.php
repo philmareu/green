@@ -41,6 +41,23 @@ it('can sync a single connection', function () {
     Queue::assertPushed(SyncPlaidItemJob::class, 1);
 });
 
+it('queues a bank once while its sync waits, and again an hour later', function () {
+    Queue::fake();
+    PlaidItem::factory()->create();
+
+    $this->artisan('plaid:sync')->assertSuccessful();
+    $this->artisan('plaid:sync')->assertSuccessful();
+
+    Queue::assertPushed(SyncPlaidItemJob::class, 1);
+
+    // A queued sync that never ran (no worker, or a lost job) holds the
+    // lock only until the next hourly run.
+    $this->travel(1)->hours();
+    $this->artisan('plaid:sync')->assertSuccessful();
+
+    Queue::assertPushed(SyncPlaidItemJob::class, 2);
+});
+
 it('schedules the hourly sync', function () {
     $this->artisan('schedule:list')->expectsOutputToContain('plaid:sync')->assertSuccessful();
 });
