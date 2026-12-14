@@ -5,6 +5,7 @@ namespace App\Filament\Widgets\Forecast;
 use App\Enums\Frequency;
 use App\Enums\RecurringKind;
 use App\Filament\Actions\RecurringActions;
+use App\Filament\Resources\Accounts\AccountResource;
 use App\Filament\Resources\Recurrings\RecurringResource;
 use App\Filament\Widgets\Forecast\Concerns\InteractsWithForecast;
 use App\Models\Recurring;
@@ -14,6 +15,7 @@ use Filament\Actions\ActionGroup;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\ToggleButtons;
+use Filament\Schemas\Components\Livewire;
 use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
@@ -83,6 +85,7 @@ class ForecastRegister extends TableWidget
                     ->alignEnd(),
             ])
             ->headerActions([
+                $this->recentTransactionsAction(),
                 $this->addOneTimeAction(),
             ])
             ->recordActions([
@@ -114,6 +117,37 @@ class ForecastRegister extends TableWidget
             ->paginated(false)
             ->emptyStateHeading('Nothing expected')
             ->emptyStateDescription('Add bills, flex spends and income under Recurring, or a one-time item here.');
+    }
+
+    /**
+     * The account's latest transactions in a slide-over, to see what has
+     * posted without leaving the page.
+     */
+    protected function recentTransactionsAction(): Action
+    {
+        return Action::make('recentTransactions')
+            ->label('Recent transactions')
+            ->icon(Heroicon::OutlinedQueueList)
+            ->color('gray')
+            ->slideOver()
+            ->modalWidth('4xl')
+            ->modalHeading(fn (): string => $this->forecastAccount()?->display_name ?? 'Recent transactions')
+            ->modalDescription('Recent transactions, pending first.')
+            ->disabled(fn (): bool => $this->forecastAccount() === null)
+            ->schema(fn (): array => [
+                Livewire::make(RecentTransactions::class, ['accountId' => $this->forecastAccount()?->getKey()])
+                    ->key('recent-transactions-'.$this->forecastAccount()?->getKey()),
+            ])
+            ->modalSubmitAction(false)
+            ->modalCancelActionLabel('Close')
+            ->extraModalFooterActions(fn (): array => [
+                Action::make('allTransactions')
+                    ->label('All transactions')
+                    ->color('gray')
+                    ->url(fn (): ?string => ($account = $this->forecastAccount()) !== null
+                        ? AccountResource::getUrl('view', ['record' => $account])
+                        : null),
+            ]);
     }
 
     /**
