@@ -70,6 +70,7 @@ Green is a personal project. I built it for my own books, I use it every day, an
 
 - **Forecast** a checking or savings account 2 to 12 weeks out, starting from today's available balance, with a chart and a register of every expected bill, budget and income.
 - **One-time items.** Add an expense or an expected payment and see what it does to the lowest point.
+- **Recent transactions.** Open the account's latest transactions, pending first, beside the forecast to check what has posted. Pick a category there and the forecast updates.
 
 **Notifications**
 
@@ -288,7 +289,7 @@ In the crontab of the user from step 1:
 * * * * * cd /var/www/green && php artisan schedule:run >> /dev/null 2>&1
 ```
 
-This drives the hourly sync, the morning reminders and the daily cleanup. No queue worker is needed: `.env.example` sets `QUEUE_CONNECTION=sync`, so syncs and notifications run inside the scheduler. If you switch to the `database` or `redis` queue, also keep `php artisan queue:work` running.
+This drives the hourly sync, the morning reminders and the daily cleanup. No queue worker is needed: `.env.example` sets `QUEUE_CONNECTION=sync`, so syncs and notifications run inside the scheduler. If you switch to the `database` or `redis` queue, also keep `php artisan queue:work` running. Without a worker, the hourly syncs, alerts and reminders wait in the queue and never run.
 
 ### 7. Check it
 
