@@ -1,8 +1,10 @@
 <?php
 
 use App\Enums\MatchSource;
+use App\Enums\OccurrenceResolution;
 use App\Enums\OccurrenceStatus;
 use App\Models\Account;
+use App\Models\Occurrence;
 use App\Models\Recurring;
 use App\Models\Transaction;
 use App\Services\Recurring\MatchRecurringTransactions;
@@ -131,4 +133,58 @@ it('links a postponed bill to a payment near its new date, outside the old dateâ
     matchAccount($this->account);
 
     expect(linkedTo($comcast))->toBe(['2026-10-15' => 'COMCAST CABLE 8823']);
+});
+
+it('keeps payments on the nearest new due dates when the first due date changes', function () {
+    payment($this->account, '2026-08-25', 89.00, 'COMCAST CABLE AUG');
+    payment($this->account, '2026-09-25', 89.00, 'COMCAST CABLE SEP');
+    $comcast = bill($this->account, ['starts_on' => '2026-08-26']);
+
+    $comcast->update(['starts_on' => '2026-08-16']);
+
+    expect(linkedTo($comcast))->toBe(['2026-08-16' => 'COMCAST CABLE AUG', '2026-09-16' => 'COMCAST CABLE SEP'])
+        ->and($comcast->occurrences()->pluck('due_on')->map->toDateString()->all())
+        ->toBe(['2026-08-16', '2026-09-16', '2026-10-16', '2026-11-16', '2026-12-16', '2027-01-16']);
+});
+
+it('moves due dates you linked by hand, marked paid or skipped along with the schedule', function () {
+    $comcast = bill($this->account, ['starts_on' => '2026-10-26']);
+    $this->travelTo('2026-12-28 12:00');
+    matchAccount($this->account);
+    $dueOn = fn (string $date): Occurrence => $comcast->occurrences()->whereDate('due_on', $date)->sole();
+    $dueOn('2026-10-26')->update(['resolution' => OccurrenceResolution::Skipped]);
+    $dueOn('2026-11-26')->update(['resolution' => OccurrenceResolution::Paid]);
+    $dueOn('2026-12-26')->link(payment($this->account, '2026-12-27', 89.00, 'ONLINE PAYMENT 4471'), MatchSource::Manual);
+
+    $comcast->update(['starts_on' => '2026-10-16']);
+
+    expect($comcast->occurrences()->whereDate('due_on', '<', '2027-01-01')->get()
+        ->mapWithKeys(fn (Occurrence $occurrence): array => [$occurrence->due_on->toDateString() => $occurrence->status()])->all())
+        ->toBe([
+            '2026-10-16' => OccurrenceStatus::Skipped,
+            '2026-11-16' => OccurrenceStatus::MarkedPaid,
+            '2026-12-16' => OccurrenceStatus::Paid,
+        ]);
+});
+
+it('drops an automatic link, and leaves one made by hand in place, when no new due date is near', function () {
+    payment($this->account, '2026-08-25', 89.00, 'COMCAST CABLE AUG');
+    $comcast = bill($this->account, ['starts_on' => '2026-08-26']);
+    $comcast->occurrences()->whereDate('due_on', '2026-10-26')->sole()
+        ->link(payment($this->account, '2026-10-20', 89.00, 'ONLINE PAYMENT 4471'), MatchSource::Manual);
+
+    $comcast->update(['starts_on' => '2026-11-16']);
+
+    expect(linkedTo($comcast))->toBe(['2026-10-26' => 'ONLINE PAYMENT 4471']);
+});
+
+it('puts a closed due date that is off the schedule back on it, in place of the open one', function () {
+    $comcast = bill($this->account, ['starts_on' => '2026-10-16']);
+    Occurrence::factory()->for($comcast)->create(['due_on' => '2026-10-06', 'postponed_to' => '2026-10-12', 'resolution' => OccurrenceResolution::Paid]);
+
+    matchAccount($this->account);
+
+    expect($comcast->occurrences()->whereDate('due_on', '<', '2026-11-01')->get()
+        ->map(fn (Occurrence $occurrence): array => [$occurrence->due_on->toDateString(), $occurrence->postponed_to, $occurrence->status()])->all())
+        ->toBe([['2026-10-16', null, OccurrenceStatus::MarkedPaid]]);
 });

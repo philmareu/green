@@ -74,6 +74,23 @@ enum Frequency: string implements HasLabel
         };
     }
 
+    /**
+     * How many days an edit to the schedule can move a due date that's paid,
+     * marked paid or skipped: half a period, so it goes to the nearest new due
+     * date. A one-time item has no neighbours, so it uses its match window.
+     */
+    public function moveWindowDays(): int
+    {
+        return match ($this) {
+            self::Once => $this->matchWindowDays(),
+            self::Weekly => 3,
+            self::EveryTwoWeeks => 7,
+            self::Monthly => 15,
+            self::EveryThreeMonths => 45,
+            self::Yearly => 182,
+        };
+    }
+
     public function nth(CarbonImmutable $start, int $n): CarbonImmutable
     {
         return match ($this) {

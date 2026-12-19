@@ -19,6 +19,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Collection;
 use InvalidArgumentException;
 
 /**
@@ -198,8 +199,10 @@ class Recurring extends Model
     }
 
     /**
-     * Create the due dates through `$until` and drop open ones that an edit
-     * took off the schedule. With `$withHistory`, also create past due dates
+     * Create the due dates through `$until`, and put the ones an edit took
+     * off the schedule back on it: open ones are dropped, and paid, marked
+     * paid and skipped ones move to the nearest new due date, so the edit
+     * keeps their payments. With `$withHistory`, also create past due dates
      * so earlier payments can be found; `pruneUntracked()` removes the ones
      * that stay unpaid.
      */
@@ -208,28 +211,79 @@ class Recurring extends Model
         $until = CarbonImmutable::parse($until ?? today()->addDays(self::HORIZON_DAYS))->startOfDay();
         $from = $withHistory ? $this->historyFrom()->min($this->trackedFrom()) : $this->trackedFrom();
 
-        $existing = $this->occurrences()->get();
+        $existing = $this->occurrences()->get()->toBase();
 
-        $scheduled = collect($this->frequency->dueDates(
+        $schedule = collect($this->frequency->dueDates(
             $this->starts_on,
-            $existing->min('due_on') ?? $from,
+            $this->starts_on,
             $until->max($existing->max('due_on') ?? $until),
             $this->ends_on,
-        ))->map->toDateString()->flip();
+        ))->keyBy->toDateString();
 
-        $offSchedule = $existing->filter(fn (Occurrence $occurrence): bool => ! $scheduled->has($occurrence->due_on->toDateString())
-            && $occurrence->resolution === null
-            && ($occurrence->transaction_id === null || $occurrence->matched_by === MatchSource::Auto));
+        [$onSchedule, $offSchedule] = $existing
+            ->keyBy(fn (Occurrence $occurrence): string => $occurrence->due_on->toDateString())
+            ->partition(fn (Occurrence $occurrence, string $date): bool => $schedule->has($date));
 
-        $offSchedule->each->delete();
+        [$open, $closed] = $offSchedule->partition->isOpen();
+        $open->each->delete();
 
-        $taken = $existing->diff($offSchedule)->map(fn (Occurrence $occurrence): string => $occurrence->due_on->toDateString())->flip();
+        $moved = $this->moveOntoSchedule($closed, $schedule, $onSchedule);
 
-        $missing = collect($this->frequency->dueDates($this->starts_on, $from, $until, $this->ends_on))
-            ->reject(fn (CarbonImmutable $date): bool => $taken->has($date->toDateString()))
+        $missing = $schedule
+            ->filter(fn (CarbonImmutable $date): bool => $date->betweenIncluded($from, $until))
+            ->diffKeys($onSchedule)
+            ->diffKeys($moved)
             ->map(fn (CarbonImmutable $date): array => ['due_on' => $date]);
 
-        $this->occurrences()->createMany($missing->all());
+        $this->occurrences()->createMany($missing->values()->all());
+    }
+
+    /**
+     * Move each closed due date to the nearest due date on the schedule that
+     * no other closed one holds, within `Frequency::moveWindowDays()`, in
+     * place of the open one there. With none in reach, one you closed by hand
+     * stays where it is, and an automatic link is dropped for the matcher to
+     * make again. Every collection is keyed by due date.
+     *
+     * @param  Collection<string, Occurrence>  $closed  earliest first
+     * @param  Collection<string, CarbonImmutable>  $schedule
+     * @param  Collection<string, Occurrence>  $onSchedule
+     * @return Collection<string, Occurrence> the ones that moved
+     */
+    protected function moveOntoSchedule(Collection $closed, Collection $schedule, Collection $onSchedule): Collection
+    {
+        [$open, $taken] = $onSchedule->partition->isOpen();
+        $free = $schedule->diffKeys($taken);
+        $moved = collect();
+
+        foreach ($closed as $occurrence) {
+            $daysAway = fn (CarbonImmutable $date): int => (int) abs($date->diffInDays($occurrence->due_on));
+
+            $target = $free
+                ->filter(fn (CarbonImmutable $date): bool => $daysAway($date) <= $this->frequency->moveWindowDays())
+                ->sortBy($daysAway)
+                ->first();
+
+            if ($target === null) {
+                if ($occurrence->resolution === null && $occurrence->matched_by === MatchSource::Auto) {
+                    $occurrence->delete();
+                }
+
+                continue;
+            }
+
+            $open->get($target->toDateString())?->delete();
+
+            $occurrence->update([
+                'due_on' => $target,
+                'postponed_to' => $occurrence->postponed_to?->gt($target) ? $occurrence->postponed_to : null,
+            ]);
+
+            $free->forget($target->toDateString());
+            $moved->put($target->toDateString(), $occurrence);
+        }
+
+        return $moved;
     }
 
     /**
